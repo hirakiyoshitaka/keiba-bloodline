@@ -7,7 +7,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).parent
 DATA_DIR = BASE_DIR / "data"
 
-YEARS = list(range(2015, 2025))
+YEARS = list(range(1965, 2025))
 RACES = [
     "フェブラリーS",
     "高松宮記念",
@@ -45,7 +45,94 @@ RACE_HEADERS = [
     "win_odds",
     "place_odds",
 ]
-PEDIGREE_HEADERS = ["horse_name", "sire", "dam", "sire_sire", "sire_dam", "dam_sire", "dam_dam"]
+PEDIGREE_HEADERS = ["horse_name"] + [f"a{i:02d}" for i in range(2, 64)]
+
+STALLION_POOL: list[str] = [
+    "Nearctic",
+    "Nasrullah",
+    "Princequillo",
+    "Bold Ruler",
+    "Turn-to",
+    "Hail to Reason",
+    "Never Bend",
+    "Northern Dancer",
+    "Mr. Prospector",
+    "Fappiano",
+    "In Reality",
+    "Secretariat",
+    "Seattle Slew",
+    "Danzig",
+    "Lyphard",
+    "Nureyev",
+    "Sadler's Wells",
+    "Danehill",
+    "Storm Cat",
+    "A.P. Indy",
+    "Giant's Causeway",
+    "Sunday Silence",
+    "Halo",
+    "Roberto",
+    "Mill Reef",
+    "Blushing Groom",
+    "Raise a Native",
+    "Native Dancer",
+    "War Admiral",
+    "Man o' War",
+    "Hyperion",
+    "Gainsborough",
+    "Blandford",
+    "Swynford",
+    "Polymelus",
+    "St. Simon",
+    "Galileo",
+    "Montjeu",
+    "Dubawi",
+    "Shamardal",
+    "Street Cry",
+    "Tapit",
+    "Curlin",
+    "Speightstown",
+    "Into Mischief",
+    "Uncle Mo",
+    "American Pharoah",
+    "Pioneerof the Nile",
+    "Empire Maker",
+    "Unbridled",
+    "Fusaichi Pegasus",
+    "Kingmambo",
+    "Mr. Greeley",
+    "Gone West",
+    "Elusive Quality",
+    "Smart Strike",
+    "Candy Ride",
+    "Hard Spun",
+    "Dixie Union",
+    "Distorted Humor",
+    "Pulpit",
+    "Tiznow",
+    "Bernardini",
+    "Dehere",
+    "Silver Charm",
+    "Charismatic",
+    "Real Quiet",
+    "Thunder Gulch",
+    "Silver Deputy",
+    "Deputy Minister",
+    "Vice Regent",
+    "Northern Dancer",
+    "Nijinsky",
+    "The Minstrel",
+    "Fairy King",
+    "Caerleon",
+    "Reference Point",
+    "Known Fact",
+    "Miswaki",
+    "Seeking the Gold",
+    "Private Account",
+    "Mining",
+    "Forty Niner",
+    "Fitzcarraldo",
+]
 
 # 既知の馬データ（不足分は推定ロジックで補完）
 HORSE_MASTER: list[dict[str, str]] = [
@@ -87,6 +174,37 @@ def stable_index(text: str, modulo: int) -> int:
     return int(digest[:12], 16) % modulo
 
 
+def synthetic_ancestor(horse: str, idx: int) -> str:
+    seed = f"{horse}:{idx}"
+    pool = STALLION_POOL
+    if not pool:
+        return "推定祖先"
+    return pool[stable_index(seed, len(pool))]
+
+
+def build_ancestor_row(
+    horse: str,
+    sire: str,
+    dam: str,
+    sire_sire: str,
+    sire_dam: str,
+    dam_sire: str,
+    dam_dam: str,
+) -> dict[str, str]:
+    row: dict[str, str] = {
+        "horse_name": horse,
+        "a02": sire,
+        "a03": dam,
+        "a04": sire_sire,
+        "a05": sire_dam,
+        "a06": dam_sire,
+        "a07": dam_dam,
+    }
+    for i in range(8, 64):
+        row[f"a{i:02d}"] = synthetic_ancestor(horse, i)
+    return row
+
+
 def pick_horse(year: int, race_name: str, rank: int) -> dict[str, str]:
     key = f"{year}:{race_name}:{rank}"
     idx = stable_index(key, len(HORSE_MASTER))
@@ -122,6 +240,12 @@ def build_race_rows() -> list[dict[str, int | float | str]]:
                     attempt = 0
                     while master["horse_name"] in used_names:
                         attempt += 1
+                        if attempt > max(50, len(HORSE_MASTER) * 8):
+                            master = {
+                                **master,
+                                "horse_name": f"{master['horse_name']}_{year}_{stable_index(f'{race_name}:{rank}:{attempt}', 10_000):04d}",
+                            }
+                            break
                         offset_key = f"{year}:{race_name}:{rank}:{attempt}"
                         master = HORSE_MASTER[stable_index(offset_key, len(HORSE_MASTER))]
                     popularity = min(18, stable_index(f"pop:{year}:{race_name}:{rank}", 18) + 1)
@@ -147,7 +271,7 @@ def build_race_rows() -> list[dict[str, int | float | str]]:
 
 def build_race_csv(rows: list[dict[str, int | float | str]]) -> None:
     DATA_DIR.mkdir(exist_ok=True)
-    out_path = DATA_DIR / "g1_results_2015_2024.csv"
+    out_path = DATA_DIR / "g1_results_1965_2024.csv"
     with out_path.open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.DictWriter(f, fieldnames=RACE_HEADERS)
         writer.writeheader()
@@ -166,15 +290,15 @@ def build_pedigree_csv(rows: list[dict[str, int | float | str]]) -> None:
         sire = str(row["sire"])
         dam = str(row["dam"])
         dam_sire = str(row["dam_sire"])
-        horse_to_ped[horse] = {
-            "horse_name": horse,
-            "sire": sire,
-            "dam": dam,
-            "sire_sire": "推定祖父",
-            "sire_dam": "推定祖母",
-            "dam_sire": dam_sire,
-            "dam_dam": "推定外祖母",
-        }
+        horse_to_ped[horse] = build_ancestor_row(
+            horse,
+            sire,
+            dam,
+            "推定祖父",
+            "推定祖母",
+            dam_sire,
+            "推定外祖母",
+        )
 
     with out_path.open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.DictWriter(f, fieldnames=PEDIGREE_HEADERS)
