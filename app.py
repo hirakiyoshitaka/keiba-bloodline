@@ -280,7 +280,7 @@ def main() -> None:
 
     years = [int(y) for y in race_df["year"].dropna().unique()]
     if not years:
-        st.error("レースデータが空です。`data/g1_results_2015_2024.csv` を確認してください。")
+        st.error("レースデータが空です。`data/g1_results_1965_2024.csv` を確認してください。")
         return
 
     with st.sidebar:
@@ -296,6 +296,11 @@ def main() -> None:
         st.error("選択年度にレースデータがありません。CSVを確認してください。")
         return
     selected_race = st.selectbox("G1レース", races)
+
+    race_ctx = (int(selected_year), str(selected_race))
+    if st.session_state.get("last_race_ctx") != race_ctx:
+        st.session_state["last_race_ctx"] = race_ctx
+        st.session_state.pop("selected_horse", None)
 
     target = (
         race_df[(race_df["year"] == selected_year) & (race_df["race_name"] == selected_race)]
@@ -402,7 +407,7 @@ def main() -> None:
 
     with st.expander("データ入力・更新方法"):
         st.markdown(
-            "- `python3 data_builder.py` で `data/g1_results_2015_2024.csv` と `data/pedigree_db.csv` を再生成（1965〜2024・5代列 `a02`〜`a63`）\n"
+            "- `python3 data_builder.py` で `data/g1_results_1965_2024.csv` と `data/pedigree_db.csv` を再生成（1965〜2024・5代列 `a02`〜`a63`）\n"
             "- 手編集する場合は `pedigree_db.csv` の `a02`〜`a63`（Ahnentafel 順）を埋める\n"
             "- 系統色のルールは `lineage_rules.py` の `LINEAGE_SPECS` を編集\n"
             "- 保存後、画面を再読み込み"
