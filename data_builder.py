@@ -240,6 +240,12 @@ def build_race_rows() -> list[dict[str, int | float | str]]:
                     attempt = 0
                     while master["horse_name"] in used_names:
                         attempt += 1
+                        if attempt > max(50, len(HORSE_MASTER) * 8):
+                            master = {
+                                **master,
+                                "horse_name": f"{master['horse_name']}_{year}_{stable_index(f'{race_name}:{rank}:{attempt}', 10_000):04d}",
+                            }
+                            break
                         offset_key = f"{year}:{race_name}:{rank}:{attempt}"
                         master = HORSE_MASTER[stable_index(offset_key, len(HORSE_MASTER))]
                     popularity = min(18, stable_index(f"pop:{year}:{race_name}:{rank}", 18) + 1)
@@ -265,7 +271,7 @@ def build_race_rows() -> list[dict[str, int | float | str]]:
 
 def build_race_csv(rows: list[dict[str, int | float | str]]) -> None:
     DATA_DIR.mkdir(exist_ok=True)
-    out_path = DATA_DIR / "g1_results_2015_2024.csv"
+    out_path = DATA_DIR / "g1_results_1965_2024.csv"
     with out_path.open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.DictWriter(f, fieldnames=RACE_HEADERS)
         writer.writeheader()

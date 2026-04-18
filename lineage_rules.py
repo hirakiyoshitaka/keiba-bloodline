@@ -24,7 +24,7 @@ LINEAGE_SPECS: list[tuple[tuple[str, ...], str, str]] = [
     (("kizuna", "キズナ"), "#4527a0", "Kizuna 系"),
     (("epiphaneia", "エピファネイア"), "#283593", "Epiphaneia 系"),
     (("harbinger", "ハービンジャー"), "#37474f", "Harbinger 系"),
-    (("lord kanaloa", "ロードカナロア", "ロード"), "#c62828", "Lord Kanaloa 系"),
+    (("lord kanaloa", "ロードカナロア"), "#c62828", "Lord Kanaloa 系"),
     (("satono crown", "サトノクラウン"), "#00695c", "Satono Crown 系"),
     (("orfevre", "オルフェーヴル"), "#ad1457", "Orfevre 系"),
     (("manhattan cafe", "マンハッタンカフェ"), "#4e342e", "Manhattan Cafe 系"),

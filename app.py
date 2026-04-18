@@ -13,7 +13,8 @@ from data_builder import main as build_data_templates
 from lineage_rules import classify_lineage, is_placeholder_name
 
 BASE_DIR = Path(__file__).parent
-RACE_DATA_PATH = BASE_DIR / "data" / "g1_results_2015_2024.csv"
+RACE_DATA_PATH = BASE_DIR / "data" / "g1_results_1965_2024.csv"
+LEGACY_RACE_DATA_PATH = BASE_DIR / "data" / "g1_results_2015_2024.csv"
 PEDIGREE_DATA_PATH = BASE_DIR / "data" / "pedigree_db.csv"
 
 COLORS = {
@@ -30,6 +31,8 @@ COLORS = {
 
 
 def ensure_data() -> None:
+    if not RACE_DATA_PATH.exists() and LEGACY_RACE_DATA_PATH.exists():
+        LEGACY_RACE_DATA_PATH.rename(RACE_DATA_PATH)
     if not RACE_DATA_PATH.exists() or not PEDIGREE_DATA_PATH.exists():
         build_data_templates()
 
@@ -48,6 +51,7 @@ def load_pedigree_data(file_mtime: float) -> pd.DataFrame:
     del file_mtime
     df = pd.read_csv(PEDIGREE_DATA_PATH).fillna("")
     df["horse_name_normalized"] = df["horse_name"].astype(str).map(normalize_name)
+    df = df.drop_duplicates(subset=["horse_name_normalized"], keep="first").reset_index(drop=True)
     return df
 
 
