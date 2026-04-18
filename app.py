@@ -1,13 +1,16 @@
 from __future__ import annotations
 
-from pathlib import Path
+import math
 from collections import Counter
+from pathlib import Path
 import unicodedata
+
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
 from data_builder import main as build_data_templates
+from lineage_rules import classify_lineage, is_placeholder_name
 
 BASE_DIR = Path(__file__).parent
 RACE_DATA_PATH = BASE_DIR / "data" / "g1_results_2015_2024.csv"
@@ -18,6 +21,11 @@ COLORS = {
     "sire": "#cfe8ff",
     "dam": "#ffd8e1",
     "inbreed": "#ffd700",
+    "edge_light": "#555555",
+    "edge_dark": "#cfd8dc",
+    "text_light": "#111111",
+    "text_dark": "#eceff1",
+    "compare_ring": "#00c853",
 }
 
 
@@ -44,7 +52,7 @@ def load_pedigree_data(file_mtime: float) -> pd.DataFrame:
 
 
 def normalize_name(name: str) -> str:
-    return unicodedata.normalize("NFKC", str(name)).strip()
+    return unicodedata.normalize("NFKC", str(name)).strip().lower()
 
 
 def safe_text(value: object, default: str = "") -> str:
@@ -61,99 +69,197 @@ def normalize_missing(value: object, default: str = "データなし") -> str:
     return text if text else default
 
 
-def get_pedigree_row(ped_df: pd.DataFrame, horse_name: str) -> dict[str, str]:
+def max_index_for_ancestor_depth(depth: int) -> int:
+    """祖先を何世代まで辿るか（従来の「2代」=祖父母までなら depth=2）。"""
+    return 2 ** (depth + 1) - 1
+
+
+def gen_of(idx: int) -> int:
+    if idx <= 1:
+        return 0
+    return int(math.log2(idx))
+
+
+def is_paternal_line(idx: int) -> bool:
+    if idx <= 1:
+        return True
+    cur = idx
+    while cur > 2:
+        cur //= 2
+    return cur == 2
+
+
+def short_label(name: str, generation: int) -> str:
+    if generation <= 2:
+        return name
+    if len(name) <= 11:
+        return name
+    return name[:10] + "…"
+
+
+def row_to_ahnentafel(raw: dict[str, object], fallback_subject: str) -> dict[int, str]:
+    if "a02" in raw and str(raw.get("a02", "")).strip() != "":
+        ped: dict[int, str] = {1: safe_text(raw.get("horse_name"), fallback_subject)}
+        for i in range(2, 64):
+            key = f"a{i:02d}"
+            ped[i] = safe_text(raw.get(key), "Unknown")
+        return ped
+
+    ped = {
+        1: safe_text(raw.get("horse_name"), fallback_subject),
+        2: safe_text(raw.get("sire"), "Unknown"),
+        3: safe_text(raw.get("dam"), "Unknown"),
+        4: safe_text(raw.get("sire_sire"), "Unknown"),
+        5: safe_text(raw.get("sire_dam"), "Unknown"),
+        6: safe_text(raw.get("dam_sire"), "Unknown"),
+        7: safe_text(raw.get("dam_dam"), "Unknown"),
+    }
+    for i in range(8, 64):
+        ped[i] = "Unknown"
+    return ped
+
+
+def get_pedigree_map(ped_df: pd.DataFrame, horse_name: str) -> dict[int, str]:
     normalized = normalize_name(horse_name)
     row = ped_df[ped_df["horse_name_normalized"] == normalized]
     if row.empty:
         return {
-            "horse_name": horse_name,
-            "sire": "Unknown",
-            "dam": "Unknown",
-            "sire_sire": "Unknown",
-            "sire_dam": "Unknown",
-            "dam_sire": "Unknown",
-            "dam_dam": "Unknown",
+            1: horse_name,
+            **{i: "Unknown" for i in range(2, 64)},
         }
-    raw = row.iloc[0].to_dict()
-    return {
-        "horse_name": safe_text(raw.get("horse_name"), horse_name),
-        "sire": safe_text(raw.get("sire"), "Unknown"),
-        "dam": safe_text(raw.get("dam"), "Unknown"),
-        "sire_sire": safe_text(raw.get("sire_sire"), "Unknown"),
-        "sire_dam": safe_text(raw.get("sire_dam"), "Unknown"),
-        "dam_sire": safe_text(raw.get("dam_sire"), "Unknown"),
-        "dam_dam": safe_text(raw.get("dam_dam"), "Unknown"),
-    }
+    return row_to_ahnentafel(row.iloc[0].to_dict(), horse_name)
 
 
-def build_pedigree_chart(ped: dict[str, str]) -> go.Figure:
-    nodes = {
-        1: ped["horse_name"],
-        2: ped["sire"],
-        3: ped["dam"],
-        4: ped["sire_sire"],
-        5: ped["sire_dam"],
-        6: ped["dam_sire"],
-        7: ped["dam_dam"],
-    }
-    positions = {
-        1: (0, 0),
-        2: (1, 0.6),
-        3: (1, -0.6),
-        4: (2, 1.2),
-        5: (2, 0.2),
-        6: (2, -0.2),
-        7: (2, -1.2),
-    }
-    edges = [(1, 2), (1, 3), (2, 4), (2, 5), (3, 6), (3, 7)]
+def real_name_keys(ped: dict[int, str]) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for idx, name in ped.items():
+        if idx == 1:
+            continue
+        if is_placeholder_name(name) or not safe_text(name):
+            continue
+        key = normalize_name(name)
+        mapping.setdefault(key, name)
+    return mapping
 
-    repeated = {name for name, count in Counter(nodes.values()).items() if count > 1 and name not in {"", "Unknown"}}
+
+def common_ancestor_keys(peds: list[dict[int, str]]) -> set[str]:
+    if len(peds) < 2:
+        return set()
+    key_sets = [set(real_name_keys(p).keys()) for p in peds]
+    common = set.intersection(*key_sets) if key_sets else set()
+    return common
+
+
+def node_y(idx: int) -> float:
+    generation = gen_of(idx)
+    if generation == 0:
+        return 0.0
+    rank = idx - (1 << generation)
+    count = 1 << generation
+    return rank - (count - 1) / 2.0
+
+
+def build_pedigree_chart(
+    ped: dict[int, str],
+    ancestor_depth: int,
+    *,
+    use_lineage_colors: bool,
+    dark: bool,
+    highlight_name_keys: set[str] | None = None,
+) -> go.Figure:
+    highlight_name_keys = highlight_name_keys or set()
+    max_idx = max_index_for_ancestor_depth(ancestor_depth)
+    nodes = {i: ped.get(i, "Unknown") for i in range(1, max_idx + 1)}
+
+    repeated = {
+        normalize_name(name)
+        for name, count in Counter(nodes.values()).items()
+        if count > 1 and not is_placeholder_name(name) and safe_text(name)
+    }
+
+    edges: list[tuple[int, int]] = []
+    for parent in range(1, max_idx + 1):
+        s = parent * 2
+        d = parent * 2 + 1
+        if s <= max_idx:
+            edges.append((parent, s))
+        if d <= max_idx:
+            edges.append((parent, d))
+
+    edge_color = COLORS["edge_dark"] if dark else COLORS["edge_light"]
+    text_color = COLORS["text_dark"] if dark else COLORS["text_light"]
+    paper = "#0e1117" if dark else "#ffffff"
 
     fig = go.Figure()
     for frm, to in edges:
-        x0, y0 = positions[frm]
-        x1, y1 = positions[to]
+        x0, y0 = float(gen_of(frm)), node_y(frm)
+        x1, y1 = float(gen_of(to)), node_y(to)
         fig.add_trace(
             go.Scatter(
                 x=[x0, x1],
                 y=[y0, y1],
                 mode="lines",
-                line={"color": "#555", "width": 2},
+                line={"color": edge_color, "width": 2},
                 hoverinfo="skip",
                 showlegend=False,
             )
         )
 
     for idx, name in nodes.items():
-        x, y = positions[idx]
-        if name in repeated:
-            color = COLORS["inbreed"]
+        generation = gen_of(idx)
+        x = float(generation)
+        y = node_y(idx)
+        label = short_label(name, generation)
+
+        nk = normalize_name(name)
+        compare_hit = nk in highlight_name_keys and idx != 1
+
+        if nk in repeated and not is_placeholder_name(name):
+            fill = COLORS["inbreed"]
         elif idx == 1:
-            color = COLORS["self"]
-        elif idx in {2, 4, 5}:
-            color = COLORS["sire"]
+            fill = COLORS["self"]
+        elif use_lineage_colors:
+            lineage_color, _label = classify_lineage(name)
+            if lineage_color:
+                fill = lineage_color
+            else:
+                fill = COLORS["sire"] if is_paternal_line(idx) else COLORS["dam"]
         else:
-            color = COLORS["dam"]
+            fill = COLORS["sire"] if is_paternal_line(idx) else COLORS["dam"]
+
+        line_width = 3 if compare_hit else 1
+        line_color = COLORS["compare_ring"] if compare_hit else "#444444"
+
+        size = max(22.0, 88.0 - 11.0 * generation)
+        font_size = max(7, min(12, 13 - generation))
 
         fig.add_trace(
             go.Scatter(
                 x=[x],
                 y=[y],
                 mode="markers+text",
-                marker={"size": 90, "symbol": "square", "color": color, "line": {"color": "#444", "width": 1}},
-                text=[name],
+                marker={
+                    "size": size,
+                    "symbol": "square",
+                    "color": fill,
+                    "line": {"color": line_color, "width": line_width},
+                },
+                text=[label],
                 textposition="middle center",
-                textfont={"size": 12, "color": "#111"},
+                textfont={"size": font_size, "color": text_color},
                 hovertemplate=f"{name}<extra></extra>",
                 showlegend=False,
             )
         )
 
     fig.update_layout(
+        template="plotly_dark" if dark else "plotly_white",
+        paper_bgcolor=paper,
+        plot_bgcolor=paper,
         margin={"l": 10, "r": 10, "t": 10, "b": 10},
-        xaxis={"visible": False, "range": [-0.3, 2.4]},
-        yaxis={"visible": False, "range": [-1.6, 1.6]},
-        height=420,
+        xaxis={"visible": False, "range": [-0.35, float(ancestor_depth) + 0.45]},
+        yaxis={"visible": False},
+        height=int(min(2200, max(420, 260 + 55 * 2**ancestor_depth))),
     )
     return fig
 
@@ -163,7 +269,7 @@ def main() -> None:
     ensure_data()
 
     st.title("🏇 競馬血統ガンチャート（Python版）")
-    st.caption("過去10年（2015-2024）× 各年G1全レーステンプレート対応。スマホ表示を意識したUIです。")
+    st.caption("1965年〜2024年のGIテンプレート、最大5代（63頭分）血統。系統色・上位3頭比較に対応。")
 
     race_df = load_race_data(RACE_DATA_PATH.stat().st_mtime)
     ped_df = load_pedigree_data(PEDIGREE_DATA_PATH.stat().st_mtime)
@@ -172,6 +278,13 @@ def main() -> None:
     if not years:
         st.error("レースデータが空です。`data/g1_results_2015_2024.csv` を確認してください。")
         return
+
+    with st.sidebar:
+        st.header("表示設定")
+        ancestor_depth = st.slider("血統の深さ（祖先の世代数）", min_value=2, max_value=5, value=5, step=1)
+        use_lineage_colors = st.toggle("系統別の色分け", value=True)
+        dark_chart = st.toggle("チャートをダーク背景", value=False)
+        st.caption("2=祖父母まで、5=五代前まで（計63頭分）。")
 
     selected_year = st.selectbox("年度", sorted(years, reverse=True))
     races = sorted(race_df.loc[race_df["year"] == selected_year, "race_name"].dropna().unique())
@@ -211,7 +324,7 @@ def main() -> None:
 
     st.dataframe(display_df, use_container_width=True, hide_index=True)
 
-    st.markdown("### 馬名をクリックして2代血統チャート表示")
+    st.markdown("### 馬名をクリックして血統チャート表示")
     cols = st.columns(3)
     selected_horse = None
     for i, col in enumerate(cols, start=1):
@@ -228,7 +341,7 @@ def main() -> None:
     current_horse = st.session_state.get("selected_horse")
     if current_horse:
         st.subheader(f"血統チャート: {current_horse}")
-        ped = get_pedigree_row(ped_df, current_horse)
+        ped = get_pedigree_map(ped_df, current_horse)
         selected_row = target[target["horse_name"].map(normalize_name) == normalize_name(current_horse)]
         if not selected_row.empty:
             row = selected_row.iloc[0]
@@ -238,15 +351,56 @@ def main() -> None:
                 f"複勝: {normalize_missing(row.get('place_odds'))}"
             )
             st.caption(odds_text)
-        st.plotly_chart(build_pedigree_chart(ped), use_container_width=True)
-        st.info("色分け: 濃紺=本馬 / 水色=父系 / ピンク=母系 / 金色=インブリード")
+        st.plotly_chart(
+            build_pedigree_chart(
+                ped,
+                ancestor_depth,
+                use_lineage_colors=use_lineage_colors,
+                dark=dark_chart,
+                highlight_name_keys=set(),
+            ),
+            use_container_width=True,
+        )
+        legend = (
+            "濃紺=本馬 / 金色=インブリード（同一祖先の重複） / 緑枠=比較モード共通祖先。"
+            + (" 系統色は凡例どおり（`lineage_rules.py` で編集可能）。" if use_lineage_colors else " 系統色オフ時は水色=父方・ピンク=母方。")
+        )
+        st.info(legend)
     else:
-        st.warning("1〜3着の馬ボタンを押すと、2代遡り血統チャートを表示します。")
+        st.warning("1〜3着の馬ボタンを押すと、血統チャートを表示します。")
 
-    with st.expander("データ入力方法"):
+    st.markdown("### 1〜3着 血統比較（共通祖先を緑枠）")
+    top_rows = [target[target["rank"] == r] for r in (1, 2, 3)]
+    top_names = [safe_text(r.iloc[0]["horse_name"]) if not r.empty else "" for r in top_rows]
+    if all(top_names):
+        peds = [get_pedigree_map(ped_df, h) for h in top_names]
+        common_keys = common_ancestor_keys(peds)
+        if common_keys:
+            st.caption(f"3頭共通の祖先（正規化名一致）: {len(common_keys)} 頭分を検出")
+        else:
+            st.caption("3頭に共通する実名祖先は検出されませんでした（推定名は除外）。")
+        c1, c2, c3 = st.columns(3)
+        for col, horse, ped in zip((c1, c2, c3), top_names, peds, strict=True):
+            with col:
+                st.markdown(f"**{horse}**")
+                st.plotly_chart(
+                    build_pedigree_chart(
+                        ped,
+                        ancestor_depth,
+                        use_lineage_colors=use_lineage_colors,
+                        dark=dark_chart,
+                        highlight_name_keys=common_keys,
+                    ),
+                    use_container_width=True,
+                )
+    else:
+        st.info("1〜3着の馬名が揃うと、比較チャートを表示します。")
+
+    with st.expander("データ入力・更新方法"):
         st.markdown(
-            "- `data/g1_results_2015_2024.csv` の `horse_name/sire/dam/dam_sire/popularity/win_odds/place_odds` を埋める\n"
-            "- `data/pedigree_db.csv` に馬名と2代血統を追加\n"
+            "- `python3 data_builder.py` で `data/g1_results_2015_2024.csv` と `data/pedigree_db.csv` を再生成（1965〜2024・5代列 `a02`〜`a63`）\n"
+            "- 手編集する場合は `pedigree_db.csv` の `a02`〜`a63`（Ahnentafel 順）を埋める\n"
+            "- 系統色のルールは `lineage_rules.py` の `LINEAGE_SPECS` を編集\n"
             "- 保存後、画面を再読み込み"
         )
 
