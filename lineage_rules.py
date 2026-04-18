@@ -76,7 +76,7 @@ def is_placeholder_name(name: str) -> bool:
     n = normalize_for_match(name)
     if not n or n == "unknown":
         return True
-    if "推定" in str(name):
+    if "推定" in n:
         return True
     return False
 
